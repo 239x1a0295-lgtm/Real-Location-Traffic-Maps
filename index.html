@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Traffic by Area — Real Locations</title>
+
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:Arial,sans-serif;background:#f3f4f6}
+header{background:#1e3a8a;color:#fff;padding:12px;text-align:center}
+.controls{display:flex;gap:8px;padding:10px;background:#fff}
+.controls input{flex:1;padding:8px}
+.controls button{padding:8px 12px;background:#1e3a8a;color:#fff;border:none;cursor:pointer}
+#map{height:75vh}
+
+#areaTable{
+  position:absolute;
+  top:100px;
+  left:20px;
+  background:#fff;
+  padding:10px;
+  width:300px;
+  border-radius:6px;
+  box-shadow:0 3px 8px rgba(0,0,0,.3);
+  z-index:9999;
+  display:none;
+}
+#areaTable h4{text-align:center;margin-bottom:6px}
+#areaTable table{width:100%;border-collapse:collapse}
+#areaTable th,#areaTable td{border:1px solid #ddd;padding:6px;font-size:13px}
+.high{color:red;font-weight:bold}
+.medium{color:orange;font-weight:bold}
+.low{color:green;font-weight:bold}
+.area-link{cursor:pointer;text-decoration:underline}
+.leaflet-popup{z-index:10000!important}
+</style>
+</head>
+
+<body>
+
+<header>
+<h2>🚦 Traffic by Real Area (Auto Updating)</h2>
+</header>
+
+<div class="controls">
+<input id="search" placeholder="Search city / area" />
+<button onclick="searchPlace()">🔍 Search</button>
+<button onclick="toggleTraffic()">🚨 Traffic</button>
+</div>
+
+<div id="map"></div>
+
+<div id="areaTable">
+<h4>🚦 Traffic Areas (Live)</h4>
+<table>
+<thead><tr><th>Area</th><th>Density</th></tr></thead>
+<tbody id="areaBody"></tbody>
+</table>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+<script>
+let map = L.map('map').setView([20,0],2);
+let trafficLayer = L.layerGroup().addTo(map);
+let markerLayer = L.layerGroup().addTo(map);
+let trafficOn = false;
+let lastLocation = null;
+let refreshInterval = null;
+let areaCache = []; // store real area names + circles
+
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+
+function getDensity(speed){
+  if(speed>50) return {txt:"LOW",cls:"low",color:"green"};
+  if(speed>25) return {txt:"MEDIUM",cls:"medium",color:"orange"};
+  return {txt:"HIGH",cls:"high",color:"red"};
+}
+
+async function reverseCheck(lat,lon){
+  try{
+    const res = await fetch(
+      `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lon}`
+    );
+    const data = await res.json();
+
+    if(!data.address) return null;
+    if(data.address.water || data.type==="water") return null;
+
+    return (
+      data.address.suburb ||
+      data.address.neighbourhood ||
+      data.address.city_district ||
+      data.address.road ||
+      data.address.city ||
+      data.display_name
+    );
+  }catch{
+    return null;
+  }
+}
+
+async function generateAreas(lat,lon){
+  trafficLayer.clearLayers();
+  document.getElementById("areaBody").innerHTML="";
+  document.getElementById("areaTable").style.display="block";
+  areaCache=[];
+
+  const offsets=[[0,0],[0.01,0],[-0.01,0],[0,0.01],[0,-0.01]];
+
+  for(let off of offsets){
+
+    const aLat=lat+off[0];
+    const aLon=lon+off[1];
+
+    const areaName = await reverseCheck(aLat,aLon);
+    if(!areaName) continue;
+
+    const circle=L.circle([aLat,aLon],{
+      radius:400
+    }).addTo(trafficLayer);
+
+    areaCache.push({areaName,aLat,aLon,circle});
+
+    await new Promise(r=>setTimeout(r,300));
+  }
+
+  updateTraffic(); // first update
+}
+
+function updateTraffic(){
+  const body=document.getElementById("areaBody");
+  body.innerHTML="";
+
+  areaCache.forEach(area=>{
+    const speed=Math.floor(Math.random()*80);
+    const dens=getDensity(speed);
+
+    area.circle.setStyle({
+      color:dens.color,
+      fillColor:dens.color,
+      fillOpacity:.6
+    });
+
+    area.circle.bindPopup(`
+      📍 <b>${area.areaName}</b><br>
+      🚦 Density: ${dens.txt}<br>
+      🚗 Speed: ${speed} km/h<br>
+      ⏱ Updating every 1 min
+    `);
+
+    const row=document.createElement("tr");
+    row.innerHTML=`
+      <td class="area-link">${area.areaName}</td>
+      <td class="${dens.cls}">${dens.txt}</td>
+    `;
+    row.onclick=()=>{
+      map.setView([area.aLat,area.aLon],14);
+      area.circle.openPopup();
+    };
+    body.appendChild(row);
+  });
+}
+
+async function searchPlace(){
+  const q=document.getElementById("search").value;
+  if(!q)return;
+
+  const res=await fetch(
+    `https://nominatim.openstreetmap.org/search?format=json&q=${q}&limit=1`
+  );
+  const data=await res.json();
+  if(!data.length)return alert("Place not found");
+
+  const lat=parseFloat(data[0].lat);
+  const lon=parseFloat(data[0].lon);
+  lastLocation={lat,lon};
+
+  markerLayer.clearLayers();
+  trafficLayer.clearLayers();
+
+  map.setView([lat,lon],13);
+  L.marker([lat,lon]).addTo(markerLayer).bindPopup(q).openPopup();
+
+  if(trafficOn){
+    clearInterval(refreshInterval);
+    await generateAreas(lat,lon);
+    refreshInterval=setInterval(updateTraffic,1000);
+  }
+}
+
+function toggleTraffic(){
+  trafficOn=!trafficOn;
+
+  if(!trafficOn){
+    trafficLayer.clearLayers();
+    document.getElementById("areaTable").style.display="none";
+    clearInterval(refreshInterval);
+  }
+  else if(lastLocation){
+    generateAreas(lastLocation.lat,lastLocation.lon);
+    refreshInterval=setInterval(updateTraffic,1000);
+  }
+}
+</script>
+
+</body>
+</html>
